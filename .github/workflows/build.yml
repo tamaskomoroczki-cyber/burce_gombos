@@ -435,6 +435,49 @@ jobs:
           rm -f Bruce-esp32-s3-st7735.bin
           git diff --stat
 
+      - name: Konyvtar-verziok rogzitese
+        run: |
+          python - <<'PY_VEGE'
+          # Pontosan azok a konyvtar-verziok, amelyekkel az eredeti projekt lefordult
+          CSERE = [
+              ('https://github.com/sayacom/WireGuard-ESP32-Arduino#feature/esp-netif', 'https://github.com/sayacom/WireGuard-ESP32-Arduino#4e22d2e16b70072c105de577d4e79350c1eec932'),
+              ('https://github.com/bmorcelli/IRremoteESP8266', 'https://github.com/bmorcelli/IRremoteESP8266#22cd38c653c4bdc61c1e7dad18affe58e5915177'),
+              ('LibSSH-ESP32', 'LibSSH-ESP32@5.9.0'),
+              ('https://github.com/huckor/BER-TLV.git', 'https://github.com/huckor/BER-TLV.git#bd61b70eaa360779605b10f0641bcf01d00bee76'),
+              ('https://github.com/rennancockles/Arduino_MFRC522v2.git', 'https://github.com/rennancockles/Arduino_MFRC522v2.git#a6977dfa0ccfb85318d72e74f09a096fbdbc7680'),
+              ('https://github.com/bmorcelli/ESP-ChameleonUltra', 'https://github.com/bmorcelli/ESP-ChameleonUltra#f66f3547595c9542c6b4fff54f4486fcbe1a6101'),
+              ('https://github.com/bmorcelli/ESP-Amiibolink', 'https://github.com/bmorcelli/ESP-Amiibolink#fc2641220476feb10368f110002a1368d5c3556d'),
+              ('https://github.com/rennancockles/SimpleCLI', 'https://github.com/rennancockles/SimpleCLI#b23d377935c80cc5a9214bcf24e1f1cf68debc6a'),
+              ('https://github.com/whywilson/ESP-PN532BLE', 'https://github.com/whywilson/ESP-PN532BLE#542f121cdcb6aa7389428a79385bb8a4b75848fa'),
+              ('https://github.com/whywilson/ESP-PN532-UART', 'https://github.com/whywilson/ESP-PN532-UART#879e5861e4c4b5ad18ad66aeb62f9c5f0b14590f'),
+              ('https://github.com/whywilson/ESP-PN532Killer', 'https://github.com/whywilson/ESP-PN532Killer#71bf1104ebf76c395436663cd516acb99754c354'),
+              ('https://github.com/bmorcelli/rc-switch', 'https://github.com/bmorcelli/rc-switch#2c43b9341e04deab516d0cae9ffdd3f712fa24d3'),
+              ('bblanchon/ArduinoJson', 'bblanchon/ArduinoJson@7.4.3'),
+              ('ESP8266Audio@^2.4.1', 'ESP8266Audio@2.4.1'),
+              ('earlephilhower/ESP8266SAM@^1.1.0', 'earlephilhower/ESP8266SAM@1.1.0'),
+              ('mikalhart/TinyGPSPlus', 'mikalhart/TinyGPSPlus@1.1.0'),
+              ('tinyu-zhao/FFT@^0.0.1', 'tinyu-zhao/FFT@0.0.1'),
+              ('h2zero/NimBLE-Arduino@^2.3.9', 'h2zero/NimBLE-Arduino@2.5.0'),
+              ('Bodmer/JPEGDecoder', 'Bodmer/JPEGDecoder@2.0.0'),
+              ('https://github.com/bmorcelli/SmartRC-CC1101-Driver-Lib/', 'https://github.com/bmorcelli/SmartRC-CC1101-Driver-Lib#7bba5217dc0632f718a3278dc27e401016741a95'),
+              ('https://github.com/bmorcelli/OneWire#patch-1', 'https://github.com/bmorcelli/OneWire#42e045e0f8c6a4dd8bfb8917f58c5b38585f6b1e'),
+              ('https://github.com/bmorcelli/ESP32-PsRamFS#patch-1', 'https://github.com/bmorcelli/ESP32-PsRamFS#5ace2e66c10d5647f10f48b22a79d9b12a73db7b'),
+              ('bitbank2/AnimatedGIF', 'bitbank2/AnimatedGIF@2.2.3'),
+              ('bitbank2/PNGdec @ ^1.1.2', 'bitbank2/PNGdec@1.1.6'),
+              ('ESP32Async/ESPAsyncWebServer', 'ESP32Async/AsyncTCP@3.5.0\n\tESP32Async/ESPAsyncWebServer@3.11.2'),
+              ('fastled/FastLED @^3.10.3', 'fastled/FastLED@3.10.3'),
+              ('jgromes/RadioLib @ ^7.4.0', 'jgromes/RadioLib@7.7.1'),
+          ]
+          t = open('platformio.ini').read().split('\n')
+          for regi, uj in CSERE:
+              hely = [i for i, s in enumerate(t) if s.strip() == regi]
+              assert hely, regi
+              for i in hely:
+                  t[i] = '\t' + uj
+          open('platformio.ini', 'w').write('\n'.join(t))
+          print('Rogzitett konyvtarak:', len(CSERE))
+          PY_VEGE
+
       - name: Forditas
         run: platformio run -e esp32-s3-st7735
 
