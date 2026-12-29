@@ -1,6 +1,6 @@
-# Bruce firmware, joystick helyett ot gombbal (ESP32-S3 N16R8, 1.8" ST7735)
-# Eredeti projekt: https://github.com/FarhanLabs1/bruce-esp32s3-st7735-psram-fix
-name: Bruce gombos firmware
+# Bruce 1.17, joystick helyett ot gombra, ESP32-S3 N16R8 + 1.8" ST7735
+# Eredeti projekt: https://github.com/BruceDevices/firmware (1.17 cimke)
+name: Bruce 1.17 gombos firmware
 
 on:
   push:
@@ -12,16 +12,17 @@ permissions:
 jobs:
   build:
     runs-on: ubuntu-latest
-    timeout-minutes: 90
+    timeout-minutes: 120
     defaults:
       run:
-        working-directory: "bruce/BRUCE FIRMWARE"
+        working-directory: bruce
     steps:
-      - name: Eredeti projekt letoltese
+      - name: Bruce 1.17 letoltese
         uses: actions/checkout@v4
         with:
-          repository: FarhanLabs1/bruce-esp32s3-st7735-psram-fix
-          ref: 527afe632b08cc663934ecca627fb73f6453f6ec
+          repository: BruceDevices/firmware
+          ref: "1.17"
+          submodules: recursive
           path: bruce
           persist-credentials: false
 
@@ -30,443 +31,183 @@ jobs:
         with:
           python-version: "3.13"
 
+      - name: Rendszer-fuggosegek
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends gcc-multilib libc6-dev-i386
+
       - name: PlatformIO telepitese
         run: pip install platformio requests esptool intelhex
 
-      - name: Gombkezeles beirasa
+      - name: A sajat board beirasa
         run: |
           set -e
-          cat > "boards/esp32-s3-st7735/interface.cpp" <<'FAJL_VEGE'
-          //   Developed by ViniciusHNF
-          //   GitHub Repository: https://github.com/viniciushnf/ESP32-S3-Bruce-ST7735-1.8
+          mkdir -p "$(dirname boards/esp32-s3-st7735-btn/esp32-s3-st7735-btn.ini)"
+          cat > "boards/esp32-s3-st7735-btn/esp32-s3-st7735-btn.ini" <<'VEGE_boards_esp32_s3_st7735_btn_esp32_s3_st7735_btn_ini'
+          ; ESP32-S3-WROOM-1-N16R8 + 1.8" ST7735 (128x160) + 5 gomb + NRF24 + IR
+          ; Kezi epitesu Flipper-szeru eszkoz. Lab-kiosztas:
+          ;   TFT:  SCK=5, SDA/MOSI=6, DC/A0=7, RST=15, CS=16, LED=4, MISO=41
+          ;   NRF24: SCK=5, MOSI=6, MISO=41, CSN=47, CE=21
+          ;   IR:   TX=1, RX=2
+          ;   Gombok (lab es GND koze): BAL=9, JOBB=42, FEL=12, LE=13, OK=14
 
-          #include "../src/modules/others/battery_information.h"
-          #include "core/powerSave.h"
-          #include "core/utils.h"
-          #include <Arduino.h>
-
-          // ======================================================
-          //          SETTINGS
-          // ======================================================
-          const unsigned long readDelay = 20;         // Time between readings
-          const unsigned long firstRepeatDelay = 400; // initial joystick wait
-          const unsigned long repeatDelay = 200;      // Continuous repetition of the joystick
-          const unsigned long debounceDelay = 50;     // Debounce button
-
-          // ======================================================
-          //          PINS
-          // ======================================================
-          #ifndef SEL_BTN
-          #define SEL_BTN 14
-          #endif
-          // Four push buttons between pin and GND replace the analog joystick.
-          #ifndef BTN_UP
-          #define BTN_UP 12
-          #endif
-          #ifndef BTN_DOWN
-          #define BTN_DOWN 13
-          #endif
-          #ifndef BTN_LEFT
-          #define BTN_LEFT 9
-          #endif
-          #ifndef BTN_RIGHT
-          #define BTN_RIGHT 42
-          #endif
-          #ifndef TFT_BL
-          #define TFT_BL 4
-          #endif
-
-          // ======================================================
-          //          FLAGS
-          // ======================================================
-          volatile bool upPress_flag = false;
-          volatile bool downPress_flag = false;
-          volatile bool leftPress_flag = false;
-          volatile bool rightPress_flag = false;
-          volatile bool slPress_flag = false;
-
-          // ======================================================
-          //          JOYSTICK CONTROLLER
-          // ======================================================
-          enum JoyDirection { JOY_NONE, JOY_LEFT, JOY_RIGHT, JOY_UP, JOY_DOWN };
-          JoyDirection currentDirection = JOY_NONE;
-          unsigned long lastReadTime = 0;
-          unsigned long lastMoveTime = 0;
-          bool firstRepeat = true;
-
-          // ======================================================
-          // BUTTON CONTROL
-          // ======================================================
-          bool lastButtonReading = HIGH;
-          bool stableButtonState = HIGH;
-          unsigned long lastDebounceTime = 0;
-
-          // ======================================================
-          // SETUP GPIO
-          // ======================================================
-          void _setup_gpio() {
-              pinMode(SEL_BTN, INPUT_PULLUP); // button
-              pinMode(BTN_UP, INPUT_PULLUP);
-              pinMode(BTN_DOWN, INPUT_PULLUP);
-              pinMode(BTN_LEFT, INPUT_PULLUP);
-              pinMode(BTN_RIGHT, INPUT_PULLUP);
-
-              analogReadResolution(12);
-
-              analogSetAttenuation(ADC_11db); // Improves ADC stability.
-
-              pinMode(TFT_BL, OUTPUT);    // Backlight OUTPUT
-              digitalWrite(TFT_BL, HIGH); // Backlight HIGHT
-
-              bruceConfig.colorInverted = 0;
-              bruceConfigPins.rotation = 1;
-          }
-
-          void _post_setup_gpio() {
-              // nothing
-          }
-
-          // ======================================================
-          //          BATTERY
-          // ======================================================
-          int getBattery() { return 0; } // No battery divider in this build
-
-          // ======================================================
-          //          SCREEN BRIGHTNESS
-          // ======================================================
-          void _setBrightness(uint8_t brightval) { analogWrite(TFT_BL, brightval); }
-
-          // ======================================================
-          //          Direction buttons (LOW = pressed)
-          // ======================================================
-          JoyDirection readRawDirection() {
-              if (digitalRead(BTN_UP) == LOW) { return JOY_UP; }
-              if (digitalRead(BTN_DOWN) == LOW) { return JOY_DOWN; }
-              if (digitalRead(BTN_LEFT) == LOW) { return JOY_LEFT; }
-              if (digitalRead(BTN_RIGHT) == LOW) { return JOY_RIGHT; }
-              return JOY_NONE;
-          }
-
-          // Accepts a change only after two equal readings, so contact bounce is ignored.
-          JoyDirection readJoystickDirection() {
-              static JoyDirection lastRaw = JOY_NONE;
-              static JoyDirection stable = JOY_NONE;
-              JoyDirection raw = readRawDirection();
-              if (raw == lastRaw) { stable = raw; }
-              lastRaw = raw;
-              return stable;
-          }
-
-          // ======================================================
-          //          GENERATE EVENT
-          // ======================================================
-          void triggerDirectionEvent(JoyDirection dir) {
-              switch (dir) {
-                  case JOY_UP: upPress_flag = true; break;
-                  case JOY_DOWN: downPress_flag = true; break;
-                  case JOY_LEFT: leftPress_flag = true; break;
-                  case JOY_RIGHT: rightPress_flag = true; break;
-                  default: break;
-              }
-          }
-
-          void joystickMap() {
-              if (menuOptionLabel == "Main Menu") {
-                  // EscPress = downPress_flag; // Down
-                  PrevPress = leftPress_flag;  // Left
-                  NextPress = rightPress_flag; // Right
-
-                  // if (upPress_flag) {
-                  //     OpenQuickAccess = true;
-                  // } else {
-                  //     OpenQuickAccess = false;
-                  // }
-              } else {
-                  PrevPress = upPress_flag;    // Up
-                  NextPress = downPress_flag;  // Down
-                  EscPress = leftPress_flag;   // Left
-                  DownPress = rightPress_flag; // Right
-                  OpenQuickAccess = false;
-              }
-
-              // Serial.print("menuOptionType: '");
-              // Serial.print(menuOptionType); // Returns the menu index. Ex: Main Menu is 0, WiFi is 1, WiFi Atks is 2.
-              // Serial.print("' - menuOptionLabel: '");
-              // Serial.print(menuOptionLabel); // Returns the menu type. Ex: Main Menu, WiFi, BLE.
-              // Serial.println("'");
-          }
-
-          // ======================================================
-          //          INPUT HANDLER
-          // ======================================================
-          void InputHandler(void) {
-              unsigned long now = millis();
-              if (now - lastReadTime < readDelay) { return; } // Limits reading rate
-              lastReadTime = now;
-
-              // ==================================================
-              // DIRECTION BUTTONS
-              // ==================================================
-              JoyDirection newDirection = readJoystickDirection();
-              if (newDirection != currentDirection) {
-                  currentDirection = newDirection;
-                  lastMoveTime = now; // Reset timers
-                  firstRepeat = true;
-                  if (newDirection != JOY_NONE) { triggerDirectionEvent(newDirection); }
-              }
-
-              else if (newDirection != JOY_NONE) {
-                  unsigned long delayTime = firstRepeat ? firstRepeatDelay : repeatDelay;
-                  if (now - lastMoveTime >= delayTime) {
-                      triggerDirectionEvent(newDirection);
-                      lastMoveTime = now;
-                      firstRepeat = false;
-                  }
-              }
-
-              // ==================================================
-              //          Select button with debounce.
-              // ==================================================
-              bool reading = digitalRead(SEL_BTN);
-              if (reading != lastButtonReading) { lastDebounceTime = now; }
-              if ((now - lastDebounceTime) > debounceDelay) {
-                  if (reading != stableButtonState) {
-                      stableButtonState = reading;
-                      if (stableButtonState == LOW) { slPress_flag = true; }
-                  }
-              }
-              lastButtonReading = reading;
-
-              // ==================================================
-              //          EVENT SUBMISSION
-              // ==================================================
-              if (upPress_flag || downPress_flag || leftPress_flag || rightPress_flag || slPress_flag) {
-
-                  AnyKeyPress = true;
-
-                  // PrevPress = upPress_flag;    // Up default
-                  // NextPress = downPress_flag;  // Down default
-                  // EscPress = leftPress_flag;   // Left default
-                  // DownPress = rightPress_flag; // Right default
-                  // SelPress = slPress_flag;     // Select default
-
-                  joystickMap();
-
-                  SelPress = slPress_flag; // Select
-
-                  // Clear flags
-                  upPress_flag = false;
-                  downPress_flag = false;
-                  leftPress_flag = false;
-                  rightPress_flag = false;
-                  slPress_flag = false;
-              }
-          }
-
-          // ======================================================
-          // POWER
-          // ======================================================
-          void powerOff() {}
-          void checkReboot() {}
-          FAJL_VEGE
-          cat > "boards/esp32-s3-st7735/esp32-s3-st7735.ini" <<'FAJL_VEGE'
-          ;   Developed by ViniciusHNF
-          ;   GitHub Repository: https://github.com/viniciushnf/ESP32-S3-Bruce-ST7735-1.8
-
-          [env:esp32-s3-st7735]
-          board = esp32-s3-devkitc-1
-
-          board_build.partitions = custom_16Mb.csv
-
-          board_upload.flash_size = 16MB
-
-          board_build.psram_type = opi
-
+          [env:esp32-s3-st7735-btn]
+          board = esp32s3
           board_build.arduino.memory_type = qio_opi
-          build_src_filter = ${env.build_src_filter} +<../boards/esp32-s3-st7735>
-
+          board_build.f_flash = 80000000L
+          board_build.flash_mode = qio
+          board_build.partitions = custom_16Mb.csv
+          build_src_filter = ${env.build_src_filter} +<../boards/esp32-s3-st7735-btn>
+          build_unflags =
+          	-DARDUINO_USB_CDC_ON_BOOT=1
           build_flags =
-              ${env.build_flags}
-              -DBOARD_HAS_PSRAM 
-              -Iboards/esp32-s3-st7735
-              -DUSB_as_HID=1
+          	${env.build_flags}
+          	-Iboards/esp32-s3-st7735-btn
 
-              -Os
+          	; ==================== Framework Control Flags ====================
+          	-DARDUINO_USB_CDC_ON_BOOT=1  ; Serial a natik USB-CDC-n
+          	-DARDUINO_USB_MODE=1  ; ESP32-S3 USB-OTG/CDC mod
+          	-DBOARD_HAS_PSRAM=1
+          	-DDISABLE_ALL_LIBRARY_WARNINGS
 
-              -DCORE_DEBUG_LEVEL=1
-              -DREDRAW_DELAY=1
-              -DALLOW_ALL_GPIO_FOR_IR_RF=1
-              -DDISABLE_ALL_LIBRARY_WARNINGS
+          	; ==================== Feature gates ====================
+          	-DHAS_5_BUTTONS  ; D-pad stilusu navigacio ot gombbal
 
-              ; Board Identification
-              -DESP32_S3_ST7735
-              -DDEVICE_NAME='"esp32-s3-st7735"'
-
-              ; ---------------------
-              ;        I2C
-              ; ---------------------
-              -DGROVE_SDA=18
-          	-DGROVE_SCL=8
-
-              ; ---------------------
-              ;     IR LED PIN
-              ; ---------------------
-              ; -DIR_TX_PINS='{{"M5 IR Mod", GROVE_SDA}, {"Grove W", GROVE_SCL}, {"Grove Y", GROVE_SDA}}' ; Original
-          	; -DIR_RX_PINS='{{"M5 IR Mod", GROVE_SCL}, {"Grove W", GROVE_SCL}, {"Grove Y", GROVE_SDA}}' ; Original
-              -DIR_TX_PINS='{{"Pin TX 1", 1}}'
-          	-DIR_RX_PINS='{{"Pin RX 2", 2}}'
-          	-DTXLED=48
-          	-DLED_ON=HIGH
-          	-DLED_OFF=LOW
-
-              ; ---------------------
-              ;    Radio Frequency
-              ; ---------------------
-              -DRF_TX_PINS='{{"M5 RF433T", GROVE_SDA}, {"Grove W", GROVE_SCL}, {"Grove Y", GROVE_SDA}}'
-          	-DRF_RX_PINS='{{"M5 RF433R", GROVE_SCL}, {"Grove W", GROVE_SCL}, {"Grove Y", GROVE_SDA}}'
-
-              ; ---------------------
-              ;       SD Card
-              ; ---------------------
-              -DSDCARD_CS=40
-          	-DSDCARD_SCK=5
-          	-DSDCARD_MISO=41
-          	-DSDCARD_MOSI=6
-
-              ; ---------------------
-              ;       Display
-              ; ---------------------
-              -DUSER_SETUP_LOADED=1
-              -DST7735_DRIVER
-              -DTFT_WIDTH=128
-              -DTFT_HEIGHT=160
-              -DST7735_GREENTAB3
-              -DTFT_RGB_ORDER=TFT_BGR
-              -DSMOOTH_FONT=1
-              -DTFT_CS=16
-          	-DTFT_DC=7
-          	-DTFT_RST=15
+          	; ==================== Library Flags (TFT_eSPI, ST7735 128x160) ====
+          	-D USE_TFT_ESPI=1
+          	-DUSER_SETUP_LOADED=1
+          	-DUSE_HSPI_PORT=1
+          	-DST7735_DRIVER=1
+          	-DST7735_GREENTAB3
+          	-DTFT_RGB_ORDER=TFT_BGR
+          	-DTFT_WIDTH=128
+          	-DTFT_HEIGHT=160
           	-DTFT_MOSI=6
           	-DTFT_SCLK=5
-              -DTFT_MISO=41 ; pin MISO SPI (The display doesn't use it, but it avoids errors.)
+          	-DTFT_MISO=41
+          	-DTFT_CS=16
+          	-DTFT_DC=7
+          	-DTFT_RST=15
           	-DTFT_BL=4
-              -DTFT_BACKLIGHT_ON=HIGH
-              -DFP=1 ; Text size
-          	-DFM=2 ; Text size
-          	-DFG=3 ; Text size
-              -DTFT_SPI_PORT=FSPI
+          	-DTFT_BACKLIGHT_ON=HIGH
+          	-DSMOOTH_FONT=1
+          	-DSPI_FREQUENCY=27000000
+          	-DSPI_READ_FREQUENCY=16000000
+          	-DTOUCH_CS=-1
 
-              -DHAS_SCREEN=1
-              -DROTATION=1
-              -DMINBRIGHT=1
+          	; ==================== Environment Flags ====================
+          	-DDEVICE_NAME='"ESP32-S3 ST7735 gombos"'
+          	-DROTATION=1
+          	-DBTN_ALIAS='"OK"'
 
-              -DHAS_BTN=1
-          	-DBTN_ALIAS='"Mid"'
-          	-DBTN_PIN=0
-          	-DBTN_ACT=LOW
+          	; Infra lab-parok a menuhoz (a tenyleges labat az interface.cpp allitja)
+          	-DIR_TX_PINS='{{"Pin TX 1", 1}}'
+          	-DIR_RX_PINS='{{"Pin RX 2", 2}}'
+          	-DRF_TX_PINS='{{"Unavailable", -1}}'
+          	-DRF_RX_PINS='{{"Unavailable", -1}}'
 
-              ; ---------------------
-              ;       CC1101
-              ; ---------------------
-              -DUSE_CC1101_VIA_SPI
-          	-DCC1101_GDO0_PIN=21
-          	-DCC1101_SS_PIN=47
-          	-DCC1101_MOSI_PIN=6
-          	-DCC1101_SCK_PIN=5
-          	-DCC1101_MISO_PIN=41
-          	;-DCC1101_GDO2_PIN=35  ; optional
+          lib_deps =
+          	${env.lib_deps}
+          VEGE_boards_esp32_s3_st7735_btn_esp32_s3_st7735_btn_ini
+          mkdir -p "$(dirname boards/esp32-s3-st7735-btn/interface.cpp)"
+          cat > "boards/esp32-s3-st7735-btn/interface.cpp" <<'VEGE_boards_esp32_s3_st7735_btn_interface_cpp'
+          #include "core/powerSave.h"
+          #include "hal/device.h"
+          #include "hal/inputs/buttons.h"
+          #include <interface.h>
 
-              ; ---------------------
-              ;       NRF24L01
-              ; ---------------------
-              -DUSE_NRF24_VIA_SPI
-          	-DNRF24_CE_PIN=21
-          	-DNRF24_SS_PIN=47 ; chip select
-          	-DNRF24_MOSI_PIN=6
-          	-DNRF24_SCK_PIN=5
-          	-DNRF24_MISO_PIN=41
-              ; IRQ = 35            ; optional
+          // Ot nyomogomb a lab es a GND koze kotve (belso felhuzassal).
+          #define L_BTN 9   // BAL
+          #define R_BTN 42  // JOBB
+          #define UP_BTN 12 // FEL
+          #define DW_BTN 13 // LE
+          #define SEL_BTN 14 // OK
 
-              ; ---------------------
-              ;           SPI
-              ; ---------------------
-              -DSPI_SCK_PIN=5
-          	-DSPI_MOSI_PIN=6
-          	-DSPI_MISO_PIN=41
-          	-DSPI_SS_PIN=11 ; Just so it's not empty.
-              -DSPI_FREQUENCY=27000000 ; Original
-              ; -DSPI_FREQUENCY=10000000
-              -DSPI_READ_FREQUENCY=16000000
+          static DeviceButtons buttonsCfg() { return DeviceButtons{L_BTN, R_BTN, UP_BTN, DW_BTN, SEL_BTN}; }
 
-              ; ---------------------
-              ;   Gombok (lab es GND koze, ellenallas nelkul)
-              ; ---------------------
-              -DBTN_UP=12
-              -DBTN_DOWN=13
-              -DBTN_LEFT=9
-              -DBTN_RIGHT=42
-              -DSEL_BTN=14
+          /***************************************************************************************
+          ** Function name: _setup_gpio()
+          ** Location: main.cpp
+          ** Description:   initial setup for the device
+          ***************************************************************************************/
+          void _setup_gpio() {
+              bruceConfigPins.rotation = 1;
 
-              ; A kesz mqjs_stdlib.h-t hasznalja, igy nem kell kulon 32 bites gcc a gepre
-              -DDISABLE_MQJS_HEADERS_GEN
+              // Infra: kulon adó (TX) és vevő (RX) modul.
+              bruceConfigPins.irTx = 1;
+              bruceConfigPins.irRx = 2;
 
-              ; ---------------------
-              ;      Battery
-              ; ---------------------
-              -DBAT_PIN=10 ; Battery voltage divider on GPIO 10
-              ; If you need to change the battery voltage divider pin, also change the GPIO in the file src/modules/others/battery_information.cpp
+              // Nincs egypines RF (CC1101) ezen az eszkozon.
+              bruceConfigPins.rfTx = -1;
+              bruceConfigPins.rfRx = -1;
 
-          lib_deps = ${env.lib_deps}
-          FAJL_VEGE
-          cat > "fix_path.py" <<'FAJL_VEGE'
-          # Az eredeti fájl egy másik gép mappájára mutatott. Ez a saját gépeden keresi meg a fordítót.
-          import os
+              // Buszok. A kijelzo sajat labakon van; ezek a kulso/radios buszok.
+              bruceConfigPins.uart_bus = {(gpio_num_t)44, (gpio_num_t)43};   // rx, tx
+              bruceConfigPins.gps_bus = {(gpio_num_t)44, (gpio_num_t)43};    // rx, tx
+              bruceConfigPins.badusb_bus = {(gpio_num_t)44, (gpio_num_t)43}; // rx, tx
 
-          Import("env")
+              // Altalanos SPI busz (sck, miso, mosi, cs) -- a radioval kozos vonalak.
+              bruceConfigPins.outer_bus = {(gpio_num_t)5, (gpio_num_t)41, (gpio_num_t)6, (gpio_num_t)47};
+              bruceConfigPins.PN532_bus = {(gpio_num_t)5, (gpio_num_t)41, (gpio_num_t)6, (gpio_num_t)47};
+              bruceConfigPins.CC1101_bus = {
+                  (gpio_num_t)5, (gpio_num_t)41, (gpio_num_t)6, GPIO_NUM_NC, GPIO_NUM_NC, GPIO_NUM_NC
+              }; // sck, miso, mosi, cs, gdo0, gdo2
 
-          try:
-              pkg = env.PioPlatform().get_package_dir("toolchain-xtensa-esp-elf")
-              if pkg:
-                  env.PrependENVPath("PATH", os.path.join(pkg, "bin"))
-          except Exception as e:
-              print("fix_path: a fordito mappaja nem talalhato:", e)
-          FAJL_VEGE
-          # A regi, joystickos fajl ne keveredjen a kesz melle
-          rm -f Bruce-esp32-s3-st7735.bin
+              // NRF24L01 (PA/LNA, kulso antenna): sck, miso, mosi, cs(ss), ce
+              bruceConfigPins.NRF24_bus = {
+                  (gpio_num_t)5, (gpio_num_t)41, (gpio_num_t)6, (gpio_num_t)47, (gpio_num_t)21
+              };
+
+              // Nincs beepitett SD; ha lenne, a kijelzo SPI-jen osztozna.
+              bruceConfigPins.SDCARD_bus = {(gpio_num_t)5, (gpio_num_t)41, (gpio_num_t)6, GPIO_NUM_NC};
+
+              hal_buttons_init(buttonsCfg(), 5);
+
+              bruceConfig.colorInverted = 0;
+          }
+
+          /***************************************************************************************
+          ** Function name: _post_setup_gpio()
+          ** Description:   second stage gpio setup
+          ***************************************************************************************/
+          void _post_setup_gpio() {
+              pinMode(TFT_BL, OUTPUT);
+              digitalWrite(TFT_BL, HIGH);
+          }
+
+          /*********************************************************************
+          ** Function: _setBrightness
+          **********************************************************************/
+          void _setBrightness(uint8_t brightval) { analogWrite(TFT_BL, brightval); }
+
+          /*********************************************************************
+          ** Function: InputHandler
+          **********************************************************************/
+          void InputHandler(void) { hal_buttons_poll_5(buttonsCfg()); }
+
+          /*********************************************************************
+          ** Function: powerOff
+          **********************************************************************/
+          void powerOff() {}
+
+          /*********************************************************************
+          ** Function: checkReboot
+          **********************************************************************/
+          void checkReboot() {}
+          VEGE_boards_esp32_s3_st7735_btn_interface_cpp
           git diff --stat
+          ls boards/esp32-s3-st7735-btn
 
       - name: Konyvtar-verziok rogzitese
         run: |
           python - <<'PY_VEGE'
-          # Pontosan azok a konyvtar-verziok, amelyekkel az eredeti projekt lefordult
+          # Konyvtarak rogzitese a Bruce 1.17 kiadasanak napjan (2026-11-12) ervenyes verziora.
+          # Ezek azota kiadtak egy-egy olyan verziot, ami mar nem forditodik le a 1.17-tel.
           CSERE = [
-              ('https://github.com/sayacom/WireGuard-ESP32-Arduino#feature/esp-netif', 'https://github.com/sayacom/WireGuard-ESP32-Arduino#4e22d2e16b70072c105de577d4e79350c1eec932'),
-              ('https://github.com/bmorcelli/IRremoteESP8266', 'https://github.com/bmorcelli/IRremoteESP8266#22cd38c653c4bdc61c1e7dad18affe58e5915177'),
-              ('LibSSH-ESP32', 'LibSSH-ESP32@5.9.0'),
-              ('https://github.com/huckor/BER-TLV.git', 'https://github.com/huckor/BER-TLV.git#bd61b70eaa360779605b10f0641bcf01d00bee76'),
-              ('https://github.com/rennancockles/Arduino_MFRC522v2.git', 'https://github.com/rennancockles/Arduino_MFRC522v2.git#a6977dfa0ccfb85318d72e74f09a096fbdbc7680'),
-              ('https://github.com/bmorcelli/ESP-ChameleonUltra', 'https://github.com/bmorcelli/ESP-ChameleonUltra#f66f3547595c9542c6b4fff54f4486fcbe1a6101'),
-              ('https://github.com/bmorcelli/ESP-Amiibolink', 'https://github.com/bmorcelli/ESP-Amiibolink#fc2641220476feb10368f110002a1368d5c3556d'),
-              ('https://github.com/rennancockles/SimpleCLI', 'https://github.com/rennancockles/SimpleCLI#b23d377935c80cc5a9214bcf24e1f1cf68debc6a'),
-              ('https://github.com/whywilson/ESP-PN532BLE', 'https://github.com/whywilson/ESP-PN532BLE#542f121cdcb6aa7389428a79385bb8a4b75848fa'),
-              ('https://github.com/whywilson/ESP-PN532-UART', 'https://github.com/whywilson/ESP-PN532-UART#879e5861e4c4b5ad18ad66aeb62f9c5f0b14590f'),
-              ('https://github.com/whywilson/ESP-PN532Killer', 'https://github.com/whywilson/ESP-PN532Killer#71bf1104ebf76c395436663cd516acb99754c354'),
-              ('https://github.com/bmorcelli/rc-switch', 'https://github.com/bmorcelli/rc-switch#2c43b9341e04deab516d0cae9ffdd3f712fa24d3'),
-              ('bblanchon/ArduinoJson', 'bblanchon/ArduinoJson@7.4.3'),
-              ('ESP8266Audio@^2.4.1', 'ESP8266Audio@2.4.1'),
               ('earlephilhower/ESP8266SAM@^1.1.0', 'earlephilhower/ESP8266SAM@1.1.0'),
-              ('mikalhart/TinyGPSPlus', 'mikalhart/TinyGPSPlus@1.1.0'),
-              ('tinyu-zhao/FFT@^0.0.1', 'tinyu-zhao/FFT@0.0.1'),
-              ('h2zero/NimBLE-Arduino@^2.3.9', 'h2zero/NimBLE-Arduino@2.5.0'),
-              ('Bodmer/JPEGDecoder', 'Bodmer/JPEGDecoder@2.0.0'),
-              ('https://github.com/bmorcelli/SmartRC-CC1101-Driver-Lib/', 'https://github.com/bmorcelli/SmartRC-CC1101-Driver-Lib#7bba5217dc0632f718a3278dc27e401016741a95'),
-              ('https://github.com/bmorcelli/OneWire#patch-1', 'https://github.com/bmorcelli/OneWire#42e045e0f8c6a4dd8bfb8917f58c5b38585f6b1e'),
-              ('https://github.com/bmorcelli/ESP32-PsRamFS#patch-1', 'https://github.com/bmorcelli/ESP32-PsRamFS#5ace2e66c10d5647f10f48b22a79d9b12a73db7b'),
-              ('bitbank2/AnimatedGIF', 'bitbank2/AnimatedGIF@2.2.3'),
-              ('bitbank2/PNGdec @ ^1.1.2', 'bitbank2/PNGdec@1.1.6'),
-              ('ESP32Async/ESPAsyncWebServer', 'ESP32Async/AsyncTCP@3.5.0\n\tESP32Async/ESPAsyncWebServer@3.11.2'),
-              ('fastled/FastLED @^3.10.3', 'fastled/FastLED@3.10.3'),
-              ('jgromes/RadioLib @ ^7.4.0', 'jgromes/RadioLib@7.7.1'),
+              ('ESP8266Audio@^2.4.1',             'ESP8266Audio@2.4.1'),
+              ('bitbank2/AnimatedGIF',            'bitbank2/AnimatedGIF@2.2.0'),
+              ('bblanchon/ArduinoJson',           'bblanchon/ArduinoJson@7.4.3'),
           ]
           t = open('platformio.ini').read().split('\n')
           for regi, uj in CSERE:
@@ -479,11 +220,11 @@ jobs:
           PY_VEGE
 
       - name: Forditas
-        run: platformio run -e esp32-s3-st7735
+        run: platformio run -e esp32-s3-st7735-btn
 
       - name: Kesz fajl mentese
         uses: actions/upload-artifact@v4
         with:
-          name: bruce-gombos-firmware
-          path: "bruce/BRUCE FIRMWARE/Bruce-esp32-s3-st7735.bin"
+          name: bruce-1_17-gombos-firmware
+          path: bruce/Bruce-esp32-s3-st7735-btn.bin
           if-no-files-found: error
