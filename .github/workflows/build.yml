@@ -219,6 +219,27 @@ jobs:
           print('Rogzitett konyvtarak:', len(CSERE))
           PY_VEGE
 
+      - name: Kijelzo-eltolas javitasa (ST7735 GREENTAB3 0,0)
+        run: |
+          python - <<'PY_DISP'
+          # A fork keszitoje (VHNF) felfedezte, hogy ez a konkret ST7735 panel GREENTAB3-mal
+          # 0,0 eltolast kivan, nem a gyari 2-est. Enelkul a kep szele elcsuszik / "glitch"-el.
+          import glob, re
+          f = glob.glob(".pio/libdeps/*/TFT_eSPI/TFT_Drivers/ST7735_Rotation.h")
+          if not f:
+              f = glob.glob("lib/TFT_eSPI/TFT_Drivers/ST7735_Rotation.h")
+          assert f, "ST7735_Rotation.h nem talalhato"
+          p = f[0]
+          s = open(p).read()
+          # Minden GREENTAB3 blokkban az elso colstart/rowstart ertek 0,0 legyen.
+          blokk = re.compile(
+              r"(tabcolor == INITR_GREENTAB3\) \{\s*\n\s*writedata\([^;]*\);\s*\n\s*colstart = )\d+(;\s*\n\s*rowstart = )\d+(;)"
+          )
+          s2, n = blokk.subn(r"\g<1>0\g<2>0\g<3>", s)
+          assert n == 4, f"vart 4 GREENTAB3 blokk, talalt: {n}"
+          open(p, "w").write(s2)
+          print(f"GREENTAB3 eltolas 0,0-ra allitva {n} helyen ({p})")
+          PY_DISP
       - name: Forditas
         run: platformio run -e esp32-s3-st7735-btn
 
