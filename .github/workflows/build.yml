@@ -47,7 +47,7 @@ jobs:
           ; ESP32-S3-WROOM-1-N16R8 + 1.8" ST7735 (128x160) + 5 gomb + NRF24 + IR
           ; Kezi epitesu Flipper-szeru eszkoz. Lab-kiosztas:
           ;   TFT:  SCK=5, SDA/MOSI=6, DC/A0=7, RST=15, CS=16, LED=4, MISO=41
-          ;   NRF24: SCK=5, MOSI=6, MISO=41, CSN=47, CE=21
+          ;   NRF24: SCK=10, MOSI=11, MISO=41, CSN=47, CE=21 (kulon SPI-vezerlo)
           ;   IR:   TX=1, RX=2
           ;   Gombok (lab es GND koze): BAL=9, JOBB=42, FEL=12, LE=13, OK=14
 
@@ -153,9 +153,9 @@ jobs:
                   (gpio_num_t)5, (gpio_num_t)41, (gpio_num_t)6, GPIO_NUM_NC, GPIO_NUM_NC, GPIO_NUM_NC
               }; // sck, miso, mosi, cs, gdo0, gdo2
 
-              // NRF24L01 (PA/LNA, kulso antenna): sck, miso, mosi, cs(ss), ce
+              // NRF24L01 kulon SPI-vezerlon (sck=10, mosi=11 kulon labon): sck, miso, mosi, cs(ss), ce
               bruceConfigPins.NRF24_bus = {
-                  (gpio_num_t)5, (gpio_num_t)41, (gpio_num_t)6, (gpio_num_t)47, (gpio_num_t)21
+                  (gpio_num_t)10, (gpio_num_t)41, (gpio_num_t)11, (gpio_num_t)47, (gpio_num_t)21
               };
 
               // Nincs beepitett SD; ha lenne, a kijelzo SPI-jen osztozna.
@@ -202,7 +202,6 @@ jobs:
         run: |
           python - <<'PY_VEGE'
           # Konyvtarak rogzitese a Bruce 1.17 kiadasanak napjan (2026-11-12) ervenyes verziora.
-          # Ezek azota kiadtak egy-egy olyan verziot, ami mar nem forditodik le a 1.17-tel.
           CSERE = [
               ('earlephilhower/ESP8266SAM@^1.1.0', 'earlephilhower/ESP8266SAM@1.1.0'),
               ('ESP8266Audio@^2.4.1',             'ESP8266Audio@2.4.1'),
@@ -217,6 +216,7 @@ jobs:
                   t[i] = '\t' + uj
           open('platformio.ini', 'w').write('\n'.join(t))
           print('Rogzitett konyvtarak:', len(CSERE))
+
           PY_VEGE
 
       - name: Kijelzo-eltolas javitasa (ST7735 GREENTAB3 0,0)
@@ -240,6 +240,223 @@ jobs:
           open(p, "w").write(s2)
           print(f"GREENTAB3 eltolas 0,0-ra allitva {n} helyen ({p})")
           PY_DISP
+
+      - name: D-pad navigacio finomitasa (BAL=azonnali vissza, FEL=megszakitas)
+        run: |
+          python - <<'PY_NAV'
+          # 1) Egyetlen BAL megnyomas is legyen azonnali "vissza" minden menuben/almenuben
+          #    (eddig csak a BAL+JOBB egyutt nyomva mukodott vissza gombkent). A fomenuben
+          #    (a futtatando dolgok listajaban) a BAL/JOBB tovabbra is lapoz, nem valtozik.
+          p = "src/core/display.cpp"
+          s = open(p).read()
+          regi = """        if (menuType != MENU_TYPE_MAIN && check(EscPress)) {
+                      index = -1;
+                      break;
+                  }
+          """
+          uj = regi + """#if defined(HAS_5_BUTTONS)
+                  // Egyetlen BAL megnyomas is legyen vissza gomb, ha nem a fomenuben vagyunk.
+                  if (menuType != MENU_TYPE_MAIN && check(PrevPress)) {
+                      index = -1;
+                      break;
+                  }
+          #endif
+          """
+          n = s.count(regi)
+          assert n == 1, n
+          open(p, "w").write(s.replace(regi, uj, 1))
+          print("display.cpp: BAL=vissza patch kesz")
+
+          # 2) A beepitett billentyuzeten a FEL gomb szakitsa meg a szerkesztest (ugyanugy,
+          #    mintha az "Ex" gombot valasztanad ki) -- igy BAL/JOBB ott tovabbra is a
+          #    kurzort mozgatja balra/jobbra, nem lesz belole vissza gomb.
+          p = "src/core/mykeyboard.cpp"
+          s = open(p).read()
+          regi = """                if (check(UpPress)) {
+                              y--;
+                              if (y < -1) y = KeyboardHeight - 1;
+
+                              // Skip over keys with '\\0' value when moving upwards
+                              if (y >= 0 && y < KeyboardHeight && x >= 0 && x < KeyboardWidth) {
+                                  while (keys[y][x][caps] == '\\0') {
+                                      y--;
+                                      if (y < 0) {
+                                          y = -1;
+                                          break;
+                                      }
+                                  }
+                              }
+
+                              redraw = true;
+                          }
+          """
+          uj = """                if (check(UpPress)) {
+                              current_text = "\\x1B"; // ESC karakter - ugyanaz, mint az "Ex" gomb
+                              break;
+                          }
+          """
+          n = s.count(regi)
+          assert n == 1, n
+          open(p, "w").write(s.replace(regi, uj, 1))
+          print("mykeyboard.cpp: FEL=megszakitas patch kesz")
+
+          # 3) A fenyero-csuszkan a FEL gomb is zarja be mentes nelkul (ugyanaz, mint az Esc).
+          #    BAL/JOBB ott tovabbra is a fenyerot csokkenti/noveli, nem valtozik.
+          p = "src/core/settings.cpp"
+          s = open(p).read()
+          regi = "        if (check(EscPress) || returnToMenu) {\n"
+          uj = "        if (check(EscPress) || check(UpPress) || returnToMenu) {\n"
+          n = s.count(regi)
+          assert n == 1, n
+          open(p, "w").write(s.replace(regi, uj, 1))
+          print("settings.cpp: fenyero FEL=megszakitas patch kesz")
+
+          PY_NAV
+
+      - name: Hosszu uzenetek gorgetese (ha nem fer ki a kijelzore)
+        run: |
+          python - <<'PY_STRIPE'
+          # A kis kijelzonkre nem minden hosszu info/warning/error szoveg fer ki egyben --
+          # eddig ilyenkor a doboz egyszeruen tullogott a kijelzo tetejen/aljan, es nem
+          # lehetett megnezni a hianyzo sorokat. Most, ha nem fer ki, egy gorgetheto
+          # nezetre valtunk: FEL/LE (es JOBB) lapoz, OK/Esc (5-gombos eszkozon BAL is) zar.
+          p = "src/core/display.cpp"
+          s = open(p).read()
+          regi = """    int lineHeight = LH * size + 2;
+              int boxHeight = wrappedLines.size() * lineHeight + 8;
+
+              tft.drawPixel(0, 0, 0);
+              tft.fillRoundRect(
+                  BORDER_PAD_X, tftHeight / 2 - boxHeight / 2, tftWidth - 2 * BORDER_PAD_X, boxHeight, 7, bgcolor
+              );
+              tft.setTextColor(fgcolor, bgcolor);
+              tft.setTextSize(size);
+
+              // Draw each line centered
+              int startY = tftHeight / 2 - (wrappedLines.size() * lineHeight) / 2;
+              for (size_t i = 0; i < wrappedLines.size(); i++) {
+                  tft.drawCentreString(wrappedLines[i], tftWidth / 2, startY + i * lineHeight);
+              }
+          }
+          """
+          uj = """    int lineHeight = LH * size + 2;
+              int boxHeight = wrappedLines.size() * lineHeight + 8;
+
+              // Ha a szoveg nem fer ki egyben a kijelzonkre, gorgetheto nezetre valtunk,
+              // hogy minden sor elolvashato legyen, ne logjon ki a doboz teteje/alja.
+              int maxBoxHeight = tftHeight - 8;
+              if (boxHeight > maxBoxHeight && wrappedLines.size() > 1) {
+                  int maxVisibleLines = (maxBoxHeight - 8 - lineHeight) / lineHeight;
+                  if (maxVisibleLines < 1) maxVisibleLines = 1;
+
+                  int boxX = BORDER_PAD_X;
+                  int boxW = tftWidth - 2 * BORDER_PAD_X;
+                  int boxY = (tftHeight - maxBoxHeight) / 2;
+
+                  size_t first = 0;
+                  bool redraw = true;
+                  while (1) {
+                      if (redraw) {
+                          tft.fillRoundRect(boxX, boxY, boxW, maxBoxHeight, 7, bgcolor);
+                          tft.setTextColor(fgcolor, bgcolor);
+                          tft.setTextSize(size);
+                          int y = boxY + 4;
+                          for (size_t i = first; i < wrappedLines.size() && i < first + (size_t)maxVisibleLines; i++) {
+                              tft.drawCentreString(wrappedLines[i], tftWidth / 2, y);
+                              y += lineHeight;
+                          }
+                          String hint;
+                          if (first > 0 && first + maxVisibleLines < wrappedLines.size()) hint = "^/v  OK";
+                          else if (first > 0) hint = "^  OK";
+                          else hint = "v  OK";
+                          tft.drawCentreString(hint, tftWidth / 2, boxY + maxBoxHeight - lineHeight + 2);
+                          redraw = false;
+                      }
+                      if (check(NextPress) || check(DownPress)) {
+                          if (first + maxVisibleLines < wrappedLines.size()) {
+                              first++;
+                              redraw = true;
+                          }
+                      }
+                      if (check(UpPress)) {
+                          if (first > 0) {
+                              first--;
+                              redraw = true;
+                          }
+                      }
+                      bool dismissPressed = check(SelPress) || check(EscPress);
+          #if defined(HAS_5_BUTTONS)
+                      if (check(PrevPress)) dismissPressed = true;
+          #endif
+                      if (dismissPressed) break;
+                      vTaskDelay(pdMS_TO_TICKS(10));
+                  }
+                  AnyKeyPress = true; // a hivo displayError/Warning/Info/Success azonnal lezarhassa a sajat varasat
+                  return;
+              }
+
+              tft.drawPixel(0, 0, 0);
+              tft.fillRoundRect(
+                  BORDER_PAD_X, tftHeight / 2 - boxHeight / 2, tftWidth - 2 * BORDER_PAD_X, boxHeight, 7, bgcolor
+              );
+              tft.setTextColor(fgcolor, bgcolor);
+              tft.setTextSize(size);
+
+              // Draw each line centered
+              int startY = tftHeight / 2 - (wrappedLines.size() * lineHeight) / 2;
+              for (size_t i = 0; i < wrappedLines.size(); i++) {
+                  tft.drawCentreString(wrappedLines[i], tftWidth / 2, startY + i * lineHeight);
+              }
+          }
+          """
+          n = s.count(regi)
+          assert n == 1, n
+          open(p, "w").write(s.replace(regi, uj, 1))
+          print("display.cpp: hosszu uzenet gorgetes patch kesz")
+
+          PY_STRIPE
+
+      - name: Gomb teszt menupont (Config > System Config > Advanced)
+        run: |
+          python - <<'PY_TESZT'
+          # Uj "Gomb teszt" pont a Config > System Config > Advanced menube, hogy egy helyen
+          # ki lehessen probalni az osszes uj gombviselkedest: BAL=azonnali vissza, billentyuzet
+          # FEL=megszakitas, fenyero-csuszka FEL=megszakitas, hosszu uzenet gorgetese.
+          p = "src/core/menu_items/ConfigMenu.cpp"
+          s = open(p).read()
+          regi = '            {"Network Creds",   [this]() { setNetworkCredsMenu(); }},\n'
+          uj = regi + '''            {"Gomb teszt",
+                       [this]() {
+                           std::vector<Option> tOpts = {
+                               {"Ezt valaszd ki", []() {}},
+                               {"Ide ne lepj be", []() {}},
+                               {"Vagy ide",       []() {}},
+                           };
+                           loopOptions(tOpts, MENU_TYPE_SUBMENU, "1) BAL = azonnal vissza");
+
+                           String szoveg = keyboard("", 30, "2) Irj be valamit (FEL=megszakitas)");
+                           displayInfo(
+                               szoveg == "\\x1B" ? "Megszakitva - FEL mukodott!" : ("Beirtad: " + szoveg), true
+                           );
+
+                           displayInfo("3) Jon a fenyero. FEL vagy Esc kilep mentes nelkul.", true);
+                           setBrightnessMenu();
+
+                           displayInfo(
+                               "4) Hosszu teszt uzenet a gorgeteshez. FEL/LE/JOBB lapoz, OK vagy BAL zar be. "
+                               "Harmadik sor. Negyedik sor. Otodik sor. Hatodik sor. Hetedik sor. Nyolcadik sor. "
+                               "Kilencedik sor. Ez mar a vege, szep munka!",
+                               true
+                           );
+                       }                                                     },
+          '''
+          n = s.count(regi)
+          assert n == 1, n
+          open(p, "w").write(s.replace(regi, uj, 1))
+          print("ConfigMenu.cpp: Gomb teszt menupont hozzaadva")
+
+          PY_TESZT
+
       - name: Forditas
         run: platformio run -e esp32-s3-st7735-btn
 
