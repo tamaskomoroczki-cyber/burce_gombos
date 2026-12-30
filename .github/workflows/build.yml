@@ -97,7 +97,7 @@ jobs:
 
           	; ==================== Environment Flags ====================
           	-DDEVICE_NAME='"ESP32-S3 ST7735 gombos"'
-          	-DROTATION=1
+          	-DROTATION=3
           	-DBTN_ALIAS='"OK"'
 
           	; Infra lab-parok a menuhoz (a tenyleges labat az interface.cpp allitja)
@@ -131,7 +131,7 @@ jobs:
           ** Description:   initial setup for the device
           ***************************************************************************************/
           void _setup_gpio() {
-              bruceConfigPins.rotation = 1;
+              bruceConfigPins.rotation = 3;
 
               // Infra: kulon adó (TX) és vevő (RX) modul.
               bruceConfigPins.irTx = 1;
@@ -457,7 +457,7 @@ jobs:
 
           PY_TESZT
 
-      - name: Kilepes egy BAL-lal futo appbol + hosszu feliratok levagasa
+      - name: Kilepes egy BAL-lal + egy nyomas egy lepes + hosszu feliratok levagasa
         run: |
           python - <<'PY_NAV2'
           import io
@@ -479,20 +479,80 @@ jobs:
           'String menuOptionLabel = "";',
           'String menuOptionLabel = "";\nvolatile bool keepLeftLiteral = false;',1)])
 
-          # 3) hal poll_5
+          # 3) hal poll_5: teljes fuggveny csere - elengedes-figyeles (nincs tobblepes) + BAL=vissza
           rep('src/hal/inputs/buttons.cpp',[(
-          """    if (prev && next) {
+          """void hal_buttons_poll_5(const DeviceButtons &cfg) {
+              static unsigned long tm = 0;
+              if (millis() - tm < 200 && !LongPress) return;
+
+              bool prev = pressed(cfg.btn1, cfg.activeHigh);
+              bool next = pressed(cfg.btn2, cfg.activeHigh);
+              bool up = pressed(cfg.btn3, cfg.activeHigh);
+              bool down = pressed(cfg.btn4, cfg.activeHigh);
+              bool sel = pressed(cfg.btn5, cfg.activeHigh);
+
+              if (!(prev || next || up || down || sel)) return;
+              tm = millis();
+              if (!wakeUpScreen()) AnyKeyPress = true;
+              else return;
+
+              if (prev && next) {
                   EscPress = true;
                   return;
               }
-              if (prev) PrevPress = true;""",
-          """    // Egyetlen BAL is legyen azonnali vissza, ha nem a fomenuben vagyunk es nem
+              if (prev) PrevPress = true;
+              if (next) NextPress = true;
+              if (up) {
+                  UpPress = true;
+                  PrevPagePress = true;
+              }
+              if (down) {
+                  DownPress = true;
+                  NextPagePress = true;
+              }
+              if (sel) SelPress = true;
+          }""",
+          """void hal_buttons_poll_5(const DeviceButtons &cfg) {
+              static unsigned long tm = 0;
+              static bool wasDown = false;
+
+              bool prev = pressed(cfg.btn1, cfg.activeHigh);
+              bool next = pressed(cfg.btn2, cfg.activeHigh);
+              bool up = pressed(cfg.btn3, cfg.activeHigh);
+              bool down = pressed(cfg.btn4, cfg.activeHigh);
+              bool sel = pressed(cfg.btn5, cfg.activeHigh);
+
+              // Egy lenyomas = egy lepes: amig barmelyik gomb nyomva van, nem lep ujra,
+              // csak elengedes utan. Igy egy nyomasra nem ugrik tobbet, es a pergest is kiszuri.
+              if (!(prev || next || up || down || sel)) {
+                  wasDown = false;
+                  return;
+              }
+              if (wasDown || millis() - tm < 150) return;
+              tm = millis();
+              wasDown = true;
+
+              if (!wakeUpScreen()) AnyKeyPress = true;
+              else return;
+
+              // Egyetlen BAL is legyen azonnali vissza, ha nem a fomenuben vagyunk es nem
               // a billentyuzeten/csuszkan (ott a keepLeftLiteral tartja meg a BAL eredeti funkciojat).
               if ((prev && next) || (prev && menuOptionType != MENU_TYPE_MAIN && !keepLeftLiteral)) {
                   EscPress = true;
                   return;
               }
-              if (prev) PrevPress = true;""",1)])
+              if (prev) PrevPress = true;
+              if (next) NextPress = true;
+              if (up) {
+                  UpPress = true;
+                  PrevPagePress = true;
+              }
+              if (down) {
+                  DownPress = true;
+                  NextPagePress = true;
+              }
+              if (sel) SelPress = true;
+          }""",1)])
 
           # 4) keyboard: keepLeftLiteral true at entry, false before return
           rep('src/core/mykeyboard.cpp',[(
@@ -551,6 +611,56 @@ jobs:
           "strlen(options[index].label.c_str())","_selLbl.length()",2)])
           print("OK, patches applied")
           PY_NAV2
+
+      - name: Evil Portal allapotkep tomoritese (ne logjon le a kijelzorol)
+        run: |
+          python - <<'PY_EP'
+          def rep(path, pairs):
+              s=open(path,encoding='utf-8').read()
+              for old,new,n in pairs:
+                  c=s.count(old)
+                  assert c==n, (path, repr(old[:50]), 'found', c, 'want', n)
+                  s=s.replace(old,new)
+              open(path,'w',encoding='utf-8').write(s)
+
+          # Evil Portal elo allapotkep: tomoritjuk, hogy ne logjon le a kis kijelzorol.
+          # A ket hosszu URL-sor egy rovid IP + path sorra, az ures sorok ki, Portal+Notif egy sorban.
+          rep('src/modules/wifi/evil_portal.cpp',[(
+          '''    String apIp = WiFi.softAPIP().toString();
+              padprintln("");
+              if (bruceConfig.evilPortalEndpoints.showEndpoints) {
+                  if (bruceConfig.evilPortalEndpoints.allowGetCreds) {
+                      padprintln("-> " + apIp + bruceConfig.evilPortalEndpoints.getCredsEndpoint + " -> get creds");
+                  } else {
+                      padprintln("-> cred access disabled");
+                  }
+                  if (bruceConfig.evilPortalEndpoints.allowSetSsid) {
+                      padprintln("-> " + apIp + bruceConfig.evilPortalEndpoints.setSsidEndpoint + " -> set ssid");
+                  } else {
+                      padprintln("-> SSID change disabled");
+                  }
+              } else {
+                  padprintln("Endpoints hidden");
+              }
+              padprintln("");
+
+              padprintln("Captive Portal: ACTIVE");
+              padprintln("Notifications: ENABLED");''',
+          '''    String apIp = WiFi.softAPIP().toString();
+              if (bruceConfig.evilPortalEndpoints.showEndpoints) {
+                  padprintln("IP: " + apIp);
+                  String paths = "";
+                  if (bruceConfig.evilPortalEndpoints.allowGetCreds) paths += bruceConfig.evilPortalEndpoints.getCredsEndpoint + " ";
+                  else paths += "(creds off) ";
+                  if (bruceConfig.evilPortalEndpoints.allowSetSsid) paths += bruceConfig.evilPortalEndpoints.setSsidEndpoint;
+                  else paths += "(ssid off)";
+                  padprintln(paths);
+              } else {
+                  padprintln("Endpoints hidden");
+              }
+              padprintln("Portal: ACTIVE  Notif: ON");''',1)])
+          print("evil_portal tomoritve")
+          PY_EP
 
       - name: Forditas
         run: platformio run -e esp32-s3-st7735-btn
