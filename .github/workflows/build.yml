@@ -457,6 +457,101 @@ jobs:
 
           PY_TESZT
 
+      - name: Kilepes egy BAL-lal futo appbol + hosszu feliratok levagasa
+        run: |
+          python - <<'PY_NAV2'
+          import io
+          def rep(path, pairs):
+              s=open(path,encoding='utf-8').read()
+              for old,new,n in pairs:
+                  c=s.count(old)
+                  assert c==n, (path, repr(old[:60]), 'found', c, 'want', n)
+                  s=s.replace(old,new)
+              open(path,'w',encoding='utf-8').write(s)
+
+          # 1) globals.h
+          rep('include/globals.h',[(
+          "extern String menuOptionLabel;",
+          "extern String menuOptionLabel;\nextern volatile bool keepLeftLiteral;",1)])
+
+          # 2) main.cpp
+          rep('src/main.cpp',[(
+          'String menuOptionLabel = "";',
+          'String menuOptionLabel = "";\nvolatile bool keepLeftLiteral = false;',1)])
+
+          # 3) hal poll_5
+          rep('src/hal/inputs/buttons.cpp',[(
+          """    if (prev && next) {
+                  EscPress = true;
+                  return;
+              }
+              if (prev) PrevPress = true;""",
+          """    // Egyetlen BAL is legyen azonnali vissza, ha nem a fomenuben vagyunk es nem
+              // a billentyuzeten/csuszkan (ott a keepLeftLiteral tartja meg a BAL eredeti funkciojat).
+              if ((prev && next) || (prev && menuOptionType != MENU_TYPE_MAIN && !keepLeftLiteral)) {
+                  EscPress = true;
+                  return;
+              }
+              if (prev) PrevPress = true;""",1)])
+
+          # 4) keyboard: keepLeftLiteral true at entry, false before return
+          rep('src/core/mykeyboard.cpp',[(
+          """    resetTftDisplay();
+              touchPoint.Clear();
+
+              /* SUPPORT VARIABLES */""",
+          """    resetTftDisplay();
+              touchPoint.Clear();
+              keepLeftLiteral = true; // a billentyuzeten a BAL maradjon kurzormozgatas, ne vissza
+
+              /* SUPPORT VARIABLES */""",1),(
+          """    return current_text;
+          }""",
+          """    keepLeftLiteral = false;
+              return current_text;
+          }""",1)])
+
+          # 5) brightness: keepLeftLiteral true/false
+          rep('src/core/settings.cpp',[(
+          """void setBrightnessMenu() {
+              returnToMenu = false;""",
+          """void setBrightnessMenu() {
+              returnToMenu = false;
+              keepLeftLiteral = true; // a fenyeronel a BAL/JOBB allitson, ne lepjen ki""",1),(
+          """        vTaskDelay(pdMS_TO_TICKS(1));
+              }
+              tft.fillScreen(bruceConfig.bgColor);
+          }""",
+          """        vTaskDelay(pdMS_TO_TICKS(1));
+              }
+              keepLeftLiteral = false;
+              tft.fillScreen(bruceConfig.bgColor);
+          }""",1)])
+
+          # 6) drawSubmenu: hosszu feliratok levagasa, hogy ne logjanak ki
+          rep('src/core/display.cpp',[(
+          """void drawSubmenu(int index, std::vector<Option> &options, const char *title) {
+              drawStatusBar();""",
+          """void drawSubmenu(int index, std::vector<Option> &options, const char *title) {
+              drawStatusBar();
+              int _subMaxW = tftWidth - 2 * (BORDER_PAD_X + 1);
+              auto fitLabel = [&](const String &s, int ts) -> String {
+                  int cw = LW * ts;
+                  if (cw <= 0) return s;
+                  int maxc = _subMaxW / cw;
+                  if ((int)s.length() <= maxc) return s;
+                  if (maxc <= 1) return s.substring(0, 1);
+                  return s.substring(0, maxc - 1) + "~";
+              };""",1),(
+          """        tft.drawCentreString(options[idx].label, tftWidth / 2, y, SMOOTH_FONT);""",
+          """        tft.drawCentreString(fitLabel(options[idx].label, FM), tftWidth / 2, y, SMOOTH_FONT);""",2),(
+          """    tft.drawCentreString(options[index].label, tftWidth / 2, middle - selectedTextH / 2, SMOOTH_FONT);""",
+          """    String _selLbl = fitLabel(options[index].label, selectedTextSize);
+              tft.drawCentreString(_selLbl, tftWidth / 2, middle - selectedTextH / 2, SMOOTH_FONT);""",1),(
+          "strlen(options[index].label.c_str())","_selLbl.length()",2)])
+          print("OK, patches applied")
+          PY_NAV2
+
       - name: Forditas
         run: platformio run -e esp32-s3-st7735-btn
 
